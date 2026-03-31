@@ -4,9 +4,12 @@ volumes:
   n8n_storage:
   postgres_storage:
   redis_storage:
+  prometheus_storage:
+  grafana_storage:
 
 networks:
   n8n_network:
+  monitoring_network:
 
 # ── Shared configuration applied to both n8n services ────────────────────────
 x-shared: &shared
@@ -37,10 +40,27 @@ x-shared: &shared
     - NODE_ENV=production
     # Custom node – path to the directory that *contains* the package folder(s)
     - N8N_CUSTOM_EXTENSIONS=/home/node/custom-nodes
+    # ── Monitoring / Prometheus metrics ──────────────────────────────────────
+    - N8N_METRICS=true
+    - N8N_METRICS_PREFIX=n8n_
+    - N8N_METRICS_INCLUDE_DEFAULT_METRICS=true
+    - N8N_METRICS_INCLUDE_API_ENDPOINTS=true
+    - N8N_METRICS_INCLUDE_CACHE_METRICS=true
+    - N8N_METRICS_INCLUDE_MESSAGE_EVENT_BUS_METRICS=true
+    - N8N_METRICS_INCLUDE_QUEUE_METRICS=true
+    - N8N_METRICS_INCLUDE_WORKFLOW_EXECUTION_DURATION=true
+    - N8N_METRICS_INCLUDE_WORKFLOW_STATISTICS=true
+    - N8N_METRICS_INCLUDE_WORKFLOW_ID_LABEL=true
+    - N8N_METRICS_INCLUDE_API_PATH_LABEL=true
+    - N8N_METRICS_INCLUDE_API_METHOD_LABEL=true
+    - N8N_METRICS_INCLUDE_API_STATUS_CODE_LABEL=true
+    - N8N_METRICS_QUEUE_METRICS_INTERVAL=20
   networks:
     - n8n_network
+    - monitoring_network
 
 services:
+  # ── Infrastructure ──────────────────────────────────────────────────────────
   postgres:
     image: postgres:16-alpine
     restart: unless-stopped
@@ -71,6 +91,7 @@ services:
       timeout: 5s
       retries: 5
 
+  # ── n8n ─────────────────────────────────────────────────────────────────────
   n8n:
     <<: *shared
     ports:
@@ -90,3 +111,95 @@ services:
       - n8n
     volumes:
       - n8n_storage:/home/node/.n8n
+
+  # ── Monitoring stack ─────────────────────────────────────────────────────────
+  prometheus:
+    image: prom/prometheus:v2.51.2
+    restart: unless-stopped
+    ports:
+      - "9090:9090"
+    volumes:
+      - ./monitoring/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./monitoring/prometheus/rules:/etc/prometheus/rules:ro
+      - prometheus_storage:/prometheus
+    command:
+      - '--config.file=/etc/prometheus/prometheus.yml'
+      - '--storage.tsdb.path=/prometheus'
+      - '--storage.tsdb.retention.time=30d'
+      - '--web.enable-lifecycle'
+      - '--web.console.libraries=/usr/share/prometheus/console_libraries'
+      - '--web.console.templates=/usr/share/prometheus/consoles'
+    networks:
+      - monitoring_network
+      - n8n_network
+    healthcheck:
+      test: ["CMD", "wget", "--spider", "-q", "http://localhost:9090/-/healthy"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+
+  grafana:
+    image: grafana/grafana:10.4.2
+    restart: unless-stopped
+    ports:
+      - "3000:3000"
+    environment:
+      - GF_SECURITY_ADMIN_USER=${GRAFANA_ADMIN_USER:-admin}
+      - GF_SECURITY_ADMIN_PASSWORD=${GRAFANA_ADMIN_PASSWORD:-admin}
+      - GF_USERS_ALLOW_SIGN_UP=false
+      - GF_SERVER_ROOT_URL=http://localhost:3000
+      - GF_UNIFIED_ALERTING_ENABLED=true
+      - GF_FEATURE_TOGGLES_ENABLE=publicDashboards
+    volumes:
+      - grafana_storage:/var/lib/grafana
+      - ./monitoring/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./monitoring/grafana/dashboards:/var/lib/grafana/dashboards:ro
+    networks:
+      - monitoring_network
+    depends_on:
+      - prometheus
+    healthcheck:
+      test: ["CMD", "wget", "--spider", "-q", "http://localhost:3000/api/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+
+  node-exporter:
+    image: prom/node-exporter:v1.7.0
+    restart: unless-stopped
+    pid: host
+    volumes:
+      - /proc:/host/proc:ro
+      - /sys:/host/sys:ro
+      - /:/rootfs:ro
+    command:
+      - '--path.procfs=/host/proc'
+      - '--path.sysfs=/host/sys'
+      - '--path.rootfs=/rootfs'
+      - '--collector.filesystem.mount-points-exclude=^/(sys|proc|dev|host|etc)($$|/)'
+    networks:
+      - monitoring_network
+    expose:
+      - "9100"
+
+  cadvisor:
+    image: gcr.io/cadvisor/cadvisor:v0.49.1
+    restart: unless-stopped
+    privileged: true
+    devices:
+      - /dev/kmsg:/dev/kmsg
+    volumes:
+      - /:/rootfs:ro
+      - /var/run:/var/run:ro
+      - /sys:/sys:ro
+      - /var/lib/docker:/var/lib/docker:ro
+      - /cgroup:/cgroup:ro
+    networks:
+      - monitoring_network
+    expose:
+      - "8080"
+    healthcheck:
+      test: ["CMD", "wget", "--spider", "-q", "http://localhost:8080/healthz"]
+      interval: 15s
+      timeout: 5s
+      retries: 3

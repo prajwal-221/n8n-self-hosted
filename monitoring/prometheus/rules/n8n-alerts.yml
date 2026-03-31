@@ -1,0 +1,112 @@
+groups:
+  - name: n8n_availability
+    interval: 30s
+    rules:
+
+      # n8n instance is unreachable
+      - alert: N8nInstanceDown
+        expr: up{job="n8n"} == 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "n8n instance is down"
+          description: "The n8n main instance has been unreachable for more than 1 minute."
+
+      # n8n worker is not scraping (no worker-side metrics — detect via queue backlog)
+      - alert: N8nQueueBacklogHigh
+        expr: n8n_scaling_mode_queue_jobs_waiting > 50
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "n8n queue backlog is high"
+          description: "{{ $value }} jobs are waiting in the queue for more than 5 minutes. Consider adding more workers."
+
+  - name: n8n_executions
+    interval: 1m
+    rules:
+
+      # High failure rate over 5 minutes
+      - alert: N8nHighWorkflowFailureRate
+        expr: |
+          (
+            rate(n8n_workflow_execution_duration_seconds_count{status="failed"}[5m])
+            /
+            rate(n8n_workflow_execution_duration_seconds_count[5m])
+          ) > 0.10
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "n8n workflow failure rate is above 10%"
+          description: "{{ $value | humanizePercentage }} of workflow executions are failing over the last 5 minutes."
+
+      # Critical failure rate over 5 minutes
+      - alert: N8nCriticalWorkflowFailureRate
+        expr: |
+          (
+            rate(n8n_workflow_execution_duration_seconds_count{status="failed"}[5m])
+            /
+            rate(n8n_workflow_execution_duration_seconds_count[5m])
+          ) > 0.50
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "n8n workflow failure rate is above 50%"
+          description: "{{ $value | humanizePercentage }} of workflow executions are failing. Immediate attention required."
+
+      # Slow executions (p95 > 60s)
+      - alert: N8nSlowWorkflowExecutions
+        expr: |
+          histogram_quantile(0.95,
+            rate(n8n_workflow_execution_duration_seconds_bucket[10m])
+          ) > 60
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "n8n p95 workflow execution time is above 60s"
+          description: "95th percentile execution duration is {{ $value | humanizeDuration }}."
+
+  - name: n8n_resources
+    interval: 1m
+    rules:
+
+      # High heap memory usage
+      - alert: N8nHighHeapMemory
+        expr: |
+          (nodejs_heap_size_used_bytes / nodejs_heap_size_total_bytes) > 0.85
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "n8n Node.js heap memory usage is above 85%"
+          description: "Heap is {{ $value | humanizePercentage }} full ({{ $labels.instance }})."
+
+      # Host memory pressure
+      - alert: HostMemoryPressure
+        expr: |
+          (
+            1 - (node_memory_MemAvailable_bytes / node_memory_MemTotal_bytes)
+          ) > 0.90
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Host memory usage above 90%"
+          description: "Available memory is critically low on the Docker host."
+
+      # Host disk space
+      - alert: HostDiskSpaceLow
+        expr: |
+          (
+            1 - (node_filesystem_avail_bytes{mountpoint="/"} / node_filesystem_size_bytes{mountpoint="/"})
+          ) > 0.85
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Host disk usage above 85%"
+          description: "Disk at {{ $value | humanizePercentage }} capacity on {{ $labels.instance }}."

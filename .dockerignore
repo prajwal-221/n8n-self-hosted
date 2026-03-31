@@ -1,0 +1,15 @@
+# Ignore build output and dependency directories from the host
+custom-nodes/n8n-nodes-text-utils/dist
+custom-nodes/n8n-nodes-text-utils/node_modules
+
+# Ignore Docker and compose files (not needed inside the image)
+Dockerfile
+.dockerignore
+docker-compose.yml
+docker-compose.*.yml
+
+# Ignore editor and OS noise
+.git
+.gitignore
+*.md
+.DS_Store
